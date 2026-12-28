@@ -36,19 +36,20 @@ pip install bundesrecht
 > 
 > [!NOTE]
 > 
-> The library is split into two parts:
-> 
-> 1. `parse_reference()` and `normalise()` work completely offline with zero dependency on any dataset.
-> 2. To use the resolver, create a `Bundesrecht` instance. This corpus-backed entry point needs the structured corpus, which is downloaded automatically on first use.
-> 
-> You do not need the dataset if you only want to parse or normalise references.
+> The library has three public APIs:
+>
+> 1. `parse_reference()` extracts the structure of a citation.
+> 2. `normalise()` expands a citation into canonical strings.
+> 3. `Bundesrecht.query()` looks up the corresponding text.
+>
+> Parsing and normalisation work offline without a dataset. Only the resolver needs the corpus.
 >
 
 ```python
 from bundesrecht import parse_reference, normalise, Bundesrecht
 
 # No corpus needed.
-ref = parse_reference('§ 312 i.V.m. § 355 BGB')
+ref = parse_reference('§§ 433, 434 Abs. 1 BGB')
 refs = normalise('§ 2 Abs. 1 Nr. 1, Nr. 7, Abs. 2 UrhG')
 
 # Only create Bundesrecht() when you need the resolver.
@@ -62,7 +63,7 @@ results = lib.query('§ 433 Abs. 1 BGB')
 <a id="simplified-architecture"></a>
 ## Simplified architecture
 
-The library is built in three layers. The **parser** is the foundational *brick*, identifying the structure of any German citation string. The **normaliser** builds on the parser to handle expansion and produce canonical strings. The **resolver** builds on both to look up actual statutory text from the corpus.
+The **parser** identifies sections and subreferences. The **normaliser** uses the parser to expand references and produce canonical strings. The **resolver** uses both to look up statutory text in the corpus.
 
 All three layers are exposed as public APIs. Use `parse_reference()` when you only need structured extraction. Use `normalise()` when you need canonical strings without corpus lookup. Use `query()` when you need the actual statutory text.
 
@@ -74,8 +75,10 @@ All three layers are exposed as public APIs. Use `parse_reference()` when you on
 <a id="parsing-references"></a>
 ## Parsing references
 
-Parses a raw citation string into a structured `LawReference` object
-without resolving it against any law data.
+The parser returns one `LawReference` with a shared law name. Unsupported
+input can give a partial result or an empty paragraph list. For citations
+spanning different laws or using ordinal alternatives such as `1. Alt.`,
+use `normalise()` before parsing individual targets.
 
 ```python
 from bundesrecht import parse_reference
@@ -105,9 +108,10 @@ These objects are returned by `parse_reference()` and are also exposed through `
 ```python
 @dataclass
 class LawReference:
-    paragraphs: list[ParagraphRef]   # one or more paragraphs
-    law: str | None                  # e.g. 'BGB', 'UrhG'
-    raw: str                         # original input string
+    paragraphs: list[ParagraphRef]   # empty if no section was parsed
+    law: str | None = None           # e.g. 'BGB', 'UrhG'
+    raw: str = ""                    # input to the parser
+    is_art: bool = False             # Art. or Artikel instead of §
 ```
 
 ### ParagraphRef
@@ -116,11 +120,11 @@ class LawReference:
 @dataclass
 class ParagraphRef:
     paragraph: str                   # '312', '312a', '1'
-    sub_refs: list[SubReference]     # Abs, Satz, Nr, Buchst, etc.
-    range_end: str | None            # set for '§ 312 bis 314'
-    is_ff: bool                      # § 312 ff.
-    is_f: bool                       # § 312 f.
-    ivm_refs: list[SubReference]     # sub-refs after 'iVm' within a paragraph
+    sub_refs: list[SubReference] = field(default_factory=list)
+    range_end: str | None = None     # set for '§ 312 bis 314'
+    is_ff: bool = False              # § 312 ff.
+    is_f: bool = False               # § 312 f.
+    ivm_refs: list[SubReference] = field(default_factory=list)
 ```
 
 ### SubReference
@@ -130,7 +134,7 @@ class ParagraphRef:
 class SubReference:
     level: str      # 'Abs', 'Satz', 'Nr', 'Buchst', 'Alt', 'Halbsatz'
     number: str     # '1', '2', 'a', '1a'
-    range_end: str  # set for 'Abs. 2 bis 4'
+    range_end: str | None = None  # set for 'Abs. 2 bis 4'
 ```
 
 String representations:
@@ -164,6 +168,15 @@ normalise('§ 2 Abs. 1 Nr. 1, Nr. 7, Abs. 2 UrhG')
 
 normalise('§§ 137 S. 2, 398, 903 BGB')
 # → ['§ 137 Satz 2 BGB', '§ 398 BGB', '§ 903 BGB']
+
+normalise('§§ 519, 520 Abs. 1 und 3 ZPO')
+# → ['§ 519 ZPO', '§ 520 Abs. 1 ZPO', '§ 520 Abs. 3 ZPO']
+
+normalise('§§ 119 Abs. 1, 1. Alt. BGB oder 123 Abs. 1 BGB')
+# → ['§ 119 Abs. 1 Alt. 1 BGB', '§ 123 Abs. 1 BGB']
+
+normalise('§§ 119 Abs. 1, 1. Alt. BGB oder 123 Abs. 1 BGB i.V.m. § 142 BGB')
+# → ['§ 119 Abs. 1 Alt. 1 BGB', '§ 123 Abs. 1 BGB', '§ 142 BGB']
 
 normalise('§§ 46 Abs. 2 ArbGG, 91 Abs. 1 ZPO')
 # → ['§ 46 Abs. 2 ArbGG', '§ 91 Abs. 1 ZPO']
@@ -215,6 +228,37 @@ normalise('§ 312 ff. BGB', ff_expansion=5)
 Ranges with letter suffixes (`§§ 12a-12c`) are left unchanged because
 intermediate values are not predictable.
 
+For supported `§§` lists ending in a law name, `normalise()` treats a comma
+before a bare number as a section boundary. An ordinal such as `1. Alt.`
+or `2. Alternative` qualifies the preceding provision instead. A bare
+number after `und` or `oder` can continue an Absatz, Satz or Nummer.
+
+`normalise()` returns the **full list**. The following table shows only the **last target**.
+
+| Input to `normalise()` | **LAST** target (`normalise(raw)[-1]`) |
+| ---------------------- | ------------------------------------- |
+| `§§ 519, 520 Abs. 1, 3 ZPO` | `§ 3 ZPO` |
+| `§§ 519, 520 Abs. 1 und 3 ZPO` | `§ 520 Abs. 3 ZPO` |
+| `§§ 519, 520 Abs. 1 und 3, 1. Alt. ZPO` | `§ 520 Abs. 3 Alt. 1 ZPO` |
+| `§§ 708 Nr. 11 und 711 ZPO` | `§ 711 ZPO` |
+| `§§ 519, 520 Abs. 1, 3` | `§ 520 Abs. 3` |
+| `§§ 708 Nr. 11 und 711` | `§ 708 Nr. 711` |
+
+The normaliser does not look up the corpus. For two complete items in a
+law-qualified group, it infers a continuation only when the number increases,
+stays below the section number and is closer to the preceding list value
+than to the section number. A multi-digit value must be consecutive.
+A following qualifier must be deeper, as in `Abs. 1 und 3 Satz 2`.
+An ordinal alternative attaches after this decision. When `i.V.m.` joins
+citations, the normaliser handles each supported `§§` group separately.
+An explicit law stays with its group. A missing law can be supplied by
+the last named law. Incomplete groups can still produce partial or
+incorrect targets.
+With a final law name, repeat the level (`und Abs. 3`) for a continuation
+or use a comma to start a section. Direct `parse_reference()` and the
+fallback without a final law name can inherit a level even after a comma.
+For an unambiguous section boundary in those cases, pass separate citations.
+
 
 <a id="resolving-references"></a>
 ## Resolving references
@@ -241,7 +285,10 @@ lib = Bundesrecht(local_path='data/gesetze.jsonl')
 ### lib.query(raw)
 
 Normalises a raw citation string and resolves each canonical reference.
-Returns `list[QueryResult]`.
+Returns `list[QueryResult]`. When normalisation recognises an `Alt.` or
+`Halbsatz` qualifier, the reference retains it, but the resolver returns
+the text of the enclosing provision.
+Two alternatives can therefore return the same text.
 
 ```python
 # Simple paragraph
@@ -265,8 +312,8 @@ results = lib.query('§ 312 i.V.m. § 355 BGB')
 # → QueryResult for § 355 BGB
 
 # §§ range: expands into one result per paragraph
-results = lib.query('§§ 12-15 BGB')
-# → § 12, § 13, § 14, § 15
+results = lib.query('§§ 12-14 BGB')
+# → § 12, § 13, § 14
 
 # §§ with separate laws per chunk
 results = lib.query('§§ 46 Abs. 2 ArbGG, 91 Abs. 1 ZPO')
@@ -274,16 +321,25 @@ results = lib.query('§§ 46 Abs. 2 ArbGG, 91 Abs. 1 ZPO')
 # → § 91 Abs. 1 ZPO
 
 # Satz reference
-results = lib.query('§ 1 Satz 2 BGB')
+results = lib.query('§ 433 Abs. 1 Satz 2 BGB')
 
 # Buchstabe reference
-results = lib.query('§ 2 Abs. 1 Nr. 1 Buchst. a UrhG')
+results = lib.query('§ 81 Abs. 1 Nr. 1 Buchst. a BGB')
 ```
 
 ### lib.query_canonical(canonical)
 
 Skips normalisation and resolves a pre-cleaned reference directly.
 Use this when you have already normalised the string yourself.
+
+The compact input `Nr.1a` normalises to `Nr. 1a`. When resolving that
+canonical form, the resolver first tries Buchstabe a under Nr. 1. If that
+fails, it checks for the exact label `1a.` in the same list. For example,
+`lib.query('§ 308 Nr.1a BGB')` and `lib.query_canonical('§ 308 Nr. 1a BGB')`
+both return the Zahlungsfrist provision. This lookup also preserves a
+trailing alternative such as `Nr. 1a Alt. 1`. In contrast, the raw spaced form
+`Nr. 1a` normalises to `Nr. 1 Buchst. a`. An explicit Buchstabe is never
+reinterpreted as a numbered label.
 
 ```python
 results = lib.query_canonical('§ 2 Abs. 1 Nr. 1 UrhG')
@@ -385,6 +441,13 @@ r.full_text()
 # → 'Durch den Kaufvertrag wird der Verkäufer einer Sache verpflichtet...'
 ```
 
+### r.normkette()
+
+Shows the lead text for this result and its resolved item, joined by ` → `.
+For a Buchstabe, the parent Nummer comes from the individual target after
+expansion. A label with no lead text adds no step. Without list context,
+the method returns `r.full_text()`.
+
 ### r.titel()
 
 Returns the section heading (Überschrift), if one exists.
@@ -409,9 +472,10 @@ Human-readable explanation when the requested depth was not fully resolved.
 Empty string when resolution was complete.
 
 ```python
-r.resolution_note
-# → ''  (fully resolved)
-# → 'Buchstabe c not found in Nr. 1'  (partial resolution)
+r.resolution_note  # → ''
+partial = lib.query('§ 2 Abs. 1 Nr. 1 Buchst. c UrhG')[0]
+partial.resolution_note
+# → 'Buchst. c not found in § 2 Abs. 1 Nr. 1 - resolved to Nr. 1'
 ```
 
 ### r.reference
@@ -433,7 +497,7 @@ r.law_data.jurabk                            # → 'BGB'
 r.law_data.gesetze_id                        # → 'BGB::BJNR001950896'
 r.law_data.metadaten.get('langtitel')         # → 'Bürgerliches Gesetzbuch'
 r.law_data.metadaten.get('ausfertigung_datum') # → '1896-08-18'
-len(r.law_data.sections)                     # → 2541
+len(r.law_data.sections)                     # → 2543
 ```
 
 ### r.section
@@ -508,9 +572,13 @@ abs1 = bgb.get_absatz('433', '1')   # string also works
 <a id="resolved-depth-reference"></a>
 ## Resolved depth reference
 
+Check `r.section` and `r.resolution_note` as well as the depth. For example,
+`lib.query('§ 99999 BGB')[0]` has depth `'section'`, but `section` is `None`
+and the note says `§ 99999 not found in BGB`. An unknown law returns no results.
+
 | `resolved_depth`   | Meaning                                                |
 | ------------------ | ------------------------------------------------------ |
-| `'section'`        | Only the paragraph was found (no sub-ref match)        |
+| `'section'`        | Section found with no deeper match, or section missing |
 | `'absatz'`         | Absatz resolved, Nummer was not requested/found        |
 | `'satz'`           | Satz resolved, Nummer was not requested/found          |
 | `'nummer'`         | Nummer resolved, Buchstabe not requested/found         |
@@ -551,7 +619,7 @@ str(r.reference)   # → '§ 433 Abs. 1 BGB'
 bgb = lib.get_law('BGB')
 bgb.metadaten.get('langtitel')                        # → 'Bürgerliches Gesetzbuch'
 bgb.metadaten.get('ausfertigung_datum')  # → '1896-08-18'
-len(bgb.sections)                        # → 2541
+len(bgb.sections)                        # → 2543
 
 # List all laws
 lib.available_laws[:5]    # → ['1-DM-GOLDMÜNZG', '1. BESVNG', ...]
