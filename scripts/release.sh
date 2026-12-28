@@ -83,9 +83,19 @@ then
 fi
 
 printf 'Preparing release %s from %s\n' "$tag" "$local_head"
+printf 'Release summary (optional, Enter for generated notes only): '
+read -r summary || die "release cancelled"
+
+notes=(--generate-notes)
+if [[ -n "$summary" ]]
+then
+    notes+=(--notes "$summary")
+    printf 'Summary above the generated notes: %s\n' "$summary"
+fi
+
 printf 'This will create and push tag %s, then publish the GitHub Release.\n' "$tag"
 printf 'Continue? [y/N] '
-read -r answer
+read -r answer || die "release cancelled"
 
 if [ "$answer" != "y" ] &&
     [ "$answer" != "Y" ] &&
@@ -100,7 +110,7 @@ git push origin "$tag"
 
 gh release create "$tag" \
     --title "$tag" \
-    --generate-notes \
+    "${notes[@]}" \
     --verify-tag
 
 printf 'Published GitHub Release %s\n' "$tag"
