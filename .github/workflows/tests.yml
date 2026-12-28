@@ -34,4 +34,4 @@ jobs:
           PY
 
       - name: Run tests
-        run: pytest test_bundesrecht.py -v --jsonl gesetze.jsonl
+        run: python -m pytest tests/ -v --jsonl gesetze.jsonl

@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from bundesrecht import Bundesrecht, LawData, QueryResult, normalise, parse_reference
@@ -200,6 +202,447 @@ def test_normalise_shared_law_with_satz():
     ]
 
 
+@pytest.mark.parametrize("join", ["und", "oder"])
+def test_normalise_grouped_absatz(join):
+    expected = ["§ 519 ZPO", "§ 520 Abs. 1 ZPO", "§ 520 Abs. 3 ZPO"]
+    assert normalise(f"§ 520 Abs. 1 {join} 3 ZPO") == expected[1:]
+    assert normalise(f"§§ 519, 520 Abs. 1 {join} Abs. 3 ZPO") == expected
+    assert normalise(f"§§ 519, 520 Abs. 1 {join} 3 ZPO") == expected
+    assert normalise(f"§§ 519 {join} 520 Abs. 1 {join} 3 ZPO") == expected
+
+
+@pytest.mark.parametrize("join", ["und", "oder"])
+def test_normalise_grouped_nested_levels(join):
+    assert normalise(f"§§ 119, 121 Abs. 1 S. 1 {join} 2 BGB") == [
+        "§ 119 BGB",
+        "§ 121 Abs. 1 Satz 1 BGB",
+        "§ 121 Abs. 1 Satz 2 BGB",
+    ]
+    assert normalise(f"§§ 195, 199 Abs. 1 Nr. 1 {join} 2 BGB") == [
+        "§ 195 BGB",
+        "§ 199 Abs. 1 Nr. 1 BGB",
+        "§ 199 Abs. 1 Nr. 2 BGB",
+    ]
+
+
+def test_normalise_grouped_absatz_with_qualifier():
+    assert normalise("§§ 519, 520 Abs. 1 und 3 Satz 2 ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 520 Abs. 3 Satz 2 ZPO",
+    ]
+
+
+@pytest.mark.parametrize("level", ["", "Abs. "])
+def test_normalise_grouped_sections_with_distinct_laws(level):
+    raw = f"§§ 519, 520 Abs. 1 und {level}3 ZPO, 66 Abs. 1 und {level}2 ArbGG"
+    assert normalise(raw) == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 520 Abs. 3 ZPO",
+        "§ 66 Abs. 1 ArbGG",
+        "§ 66 Abs. 2 ArbGG",
+    ]
+
+
+def test_normalise_grouped_compact_levels_and_shared_book():
+    assert normalise("§§ 12 Abs.1 und 2, 19 SGB IX") == [
+        "§ 12 Abs. 1 SGB 9",
+        "§ 12 Abs. 2 SGB 9",
+        "§ 19 SGB 9",
+    ]
+
+
+def test_normalise_grouped_compact_explicit_levels():
+    assert normalise("§§ 519, 520 Abs.1 und Abs.3 ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 520 Abs. 3 ZPO",
+    ]
+    assert normalise("§§ 12 Abs.1a und Abs.1b BGB") == [
+        "§ 12 Abs. 1a BGB",
+        "§ 12 Abs. 1b BGB",
+    ]
+
+
+@pytest.mark.parametrize("join", ["und", "oder"])
+def test_grouped_compact_nummer_keeps_its_suffix(join):
+    assert normalise(f"§§ 308 Nr.1a BGB {join} 91 ZPO") == [
+        "§ 308 Nr. 1a BGB",
+        "§ 91 ZPO",
+    ]
+    assert normalise(f"§§ 308 Nr.1a, 309 Nr. 1 {join} 2 BGB") == [
+        "§ 308 Nr. 1a BGB",
+        "§ 309 Nr. 1 BGB",
+        "§ 309 Nr. 2 BGB",
+    ]
+    assert normalise(f"§§ 308 Nr.1a {join} Nr.1b BGB") == [
+        "§ 308 Nr. 1a BGB",
+        "§ 308 Nr. 1b BGB",
+    ]
+
+
+def test_grouped_nummer_keeps_explicit_buchstabe():
+    assert normalise("§§ 309 Nr. 2 Buchst. a BGB und 91 ZPO") == [
+        "§ 309 Nr. 2 Buchst. a BGB",
+        "§ 91 ZPO",
+    ]
+    assert normalise("§§ 17 Nr. 2b TierSchG und 91 ZPO") == [
+        "§ 17 Nr. 2 Buchst. b TierSchG",
+        "§ 91 ZPO",
+    ]
+
+
+def test_grouped_compact_ranges_keep_their_own_law():
+    assert normalise("§§ 113 Abs.1 und 2 BetrVG, 10 Abs.1 bis 3 KSchG") == [
+        "§ 113 Abs. 1 BetrVG",
+        "§ 113 Abs. 2 BetrVG",
+        "§ 10 Abs. 1 KSchG",
+        "§ 10 Abs. 2 KSchG",
+        "§ 10 Abs. 3 KSchG",
+    ]
+    assert normalise("§§ 46 Nr.1 bis 4, 47 Abs.1 oder 2 AuslG") == [
+        "§ 46 Nr. 1 AuslG",
+        "§ 46 Nr. 2 AuslG",
+        "§ 46 Nr. 3 AuslG",
+        "§ 46 Nr. 4 AuslG",
+        "§ 47 Abs. 1 AuslG",
+        "§ 47 Abs. 2 AuslG",
+    ]
+
+
+def test_grouped_roman_numeral_is_not_a_law():
+    assert normalise("§§ 2 IV und 2a BauGB") == ["§ 2", "§ 2a BauGB"]
+    assert normalise("§§ 569 IV und 573 IV BGB") == ["§ 569", "§ 573 Abs. 4 BGB"]
+
+
+def test_normalise_grouped_research_citations():
+    assert normalise("§§ 10, 13 Absatz 1 und 2 LuftGerPV") == [
+        "§ 10 LuftGerPV",
+        "§ 13 Abs. 1 LuftGerPV",
+        "§ 13 Abs. 2 LuftGerPV",
+    ]
+    assert normalise("§§ 98, 86 Abs. 4 und 6 BEG") == [
+        "§ 98 BEG",
+        "§ 86 Abs. 4 BEG",
+        "§ 86 Abs. 6 BEG",
+    ]
+
+
+def test_normalise_grouped_range_does_not_inherit_level():
+    assert normalise("§§ 519 f. Abs. 1 und 3 ZPO") == [
+        "§ 519 Abs. 1 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 3 ZPO",
+    ]
+    assert normalise("§§ 519, 520 Abs. 1 und 3 bis 5 ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 3 bis 5 ZPO",
+    ]
+
+
+def test_normalise_grouped_lettered_section():
+    assert normalise("§§ 124, 124a Abs. 4 und 5 VwGO") == [
+        "§ 124 VwGO",
+        "§ 124a Abs. 4 VwGO",
+        "§ 124a Abs. 5 VwGO",
+    ]
+    assert normalise("§§ 519, 520 Abs. 1 und 3a ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 3a ZPO",
+    ]
+
+
+def test_normalise_grouped_without_law():
+    assert normalise("§§ 519, 520 Abs. 1 und 3") == [
+        "§ 519",
+        "§ 520 Abs. 1",
+        "§ 520 Abs. 3",
+    ]
+    assert normalise("§§ 519, 520 Abs. 1, 3") == [
+        "§ 519",
+        "§ 520 Abs. 1",
+        "§ 520 Abs. 3",
+    ]
+    assert normalise("§§ 708 Nr. 11 und 711") == ["§ 708 Nr. 11", "§ 708 Nr. 711"]
+
+
+def test_normalise_grouped_returns_to_section_and_propagates_law():
+    assert normalise("§§ 519, 520 Abs. 1 und 3 und 521 iVm § 522 ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 520 Abs. 3 ZPO",
+        "§ 521 ZPO",
+        "§ 522 ZPO",
+    ]
+
+
+def test_normalise_grouped_deduplicates_an_explicit_repeat():
+    assert normalise("§§ 47 Abs. 1 und 3, 40 Abs. 1, 47 Abs. 3 GKG") == [
+        "§ 47 Abs. 1 GKG",
+        "§ 47 Abs. 3 GKG",
+        "§ 40 Abs. 1 GKG",
+    ]
+
+
+def test_normalise_grouped_adjacent_nummern_before_new_section():
+    assert normalise("§§ 708 Nr. 10 und 11, 711 ZPO") == [
+        "§ 708 Nr. 10 ZPO",
+        "§ 708 Nr. 11 ZPO",
+        "§ 711 ZPO",
+    ]
+
+
+def test_normalise_grouped_neighbouring_section_with_own_nummer():
+    assert normalise("§§ 10 Abs. 4 und 9 Nr. 2 AÜG") == [
+        "§ 10 Abs. 4 AÜG",
+        "§ 9 Nr. 2 AÜG",
+    ]
+
+
+def test_normalise_grouped_unparsed_number_does_not_extend_scope():
+    assert normalise("§§ 47 Abs. 1 52 Abs. 1 und 3 GKG") == [
+        "§ 47 Abs. 1 GKG",
+        "§ 3 GKG",
+    ]
+
+
+@pytest.mark.parametrize("marker", ["Satz", "Abs.", "Nr.", "Buchst.", "bis"])
+def test_grouped_incomplete_qualifier_does_not_inherit_level(marker):
+    assert normalise(f"§§ 519, 520 Abs. 1 und 3 {marker} ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 3 ZPO",
+    ]
+
+
+def test_grouped_incomplete_range_blocks_inference_on_either_side():
+    assert normalise("§§ 520 Abs. 1 bis und 3 ZPO") == [
+        "§ 520 Abs. 1 ZPO",
+        "§ 3 ZPO",
+    ]
+    assert normalise("§§ 520 Abs. 1 und 3 Satz 1 bis ZPO") == [
+        "§ 520 Abs. 1 ZPO",
+        "§ 3 Satz 1 ZPO",
+    ]
+    assert normalise("§§ 520 Abs. 1 und 3 Satz 1 bis 2 ZPO") == [
+        "§ 520 Abs. 1 ZPO",
+        "§ 520 Abs. 3 Satz 1 ZPO",
+        "§ 520 Abs. 3 Satz 2 ZPO",
+    ]
+
+
+def test_grouped_incomplete_marker_does_not_affect_other_sections():
+    assert normalise("§§ 47 Abs. 1 und 3, 52 Abs. GKG") == [
+        "§ 47 Abs. 1 GKG",
+        "§ 47 Abs. 3 GKG",
+        "§ 52 GKG",
+    ]
+    assert normalise("§§ 76 Abs., 78 Abs. 2 und 3 FamFG, 114 ff. ZPO") == [
+        "§ 76 FamFG",
+        "§ 78 Abs. 2 FamFG",
+        "§ 78 Abs. 3 FamFG",
+        "§ 114 ff. ZPO",
+    ]
+
+
+@pytest.mark.parametrize("join", ["und", "oder"])
+def test_normalise_grouped_section_boundaries(join):
+    assert normalise(f"§§ 519 {join} 520 ZPO") == ["§ 519 ZPO", "§ 520 ZPO"]
+    assert normalise(f"§§ 708 Nr. 11 {join} 711 ZPO") == [
+        "§ 708 Nr. 11 ZPO",
+        "§ 711 ZPO",
+    ]
+    assert normalise(f"§§ 91, 708 Nr. 6 {join} 711 ZPO") == [
+        "§ 91 ZPO",
+        "§ 708 Nr. 6 ZPO",
+        "§ 711 ZPO",
+    ]
+    assert normalise(f"§§ 519, 520 Abs. 1 {join} 521 Abs. 2 ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 521 Abs. 2 ZPO",
+    ]
+    assert normalise(f"§§ 91, 100 Abs. 1 {join} 3 Abs. 2 ZPO") == [
+        "§ 91 ZPO",
+        "§ 100 Abs. 1 ZPO",
+        "§ 3 Abs. 2 ZPO",
+    ]
+    assert normalise(f"§§ 123 Abs. 3 VwGO, 920 Abs. 2 {join} 294 ZPO") == [
+        "§ 123 Abs. 3 VwGO",
+        "§ 920 Abs. 2 ZPO",
+        "§ 294 ZPO",
+    ]
+
+
+def test_normalise_grouped_comma_starts_new_section():
+    assert normalise("§§ 708 Nr. 11, 711 ZPO") == ["§ 708 Nr. 11 ZPO", "§ 711 ZPO"]
+    assert normalise("§§ 519, 520 Abs. 1, 3 ZPO") == [
+        "§ 519 ZPO",
+        "§ 520 Abs. 1 ZPO",
+        "§ 3 ZPO",
+    ]
+
+
+@pytest.mark.parametrize("ordinal", ["2. Alt.", "2.Alt", "2. Alternative", "2. alt."])
+@pytest.mark.parametrize("separator", [" ", ", ", ","])
+def test_normalise_ordinal_alternative(ordinal, separator):
+    raw = f"§ 119 Abs. 1{separator}{ordinal} BGB"
+    expected = "§ 119 Abs. 1 Alt. 2 BGB"
+    assert normalise(raw) == normalise(expected) == [expected]
+    assert str(parse_reference(expected)) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "§§ 119 Abs. 1, 1. Alt. BGB oder 123 Abs. 1 BGB",
+            ["§ 119 Abs. 1 Alt. 1 BGB", "§ 123 Abs. 1 BGB"],
+        ),
+        (
+            "§§ 407 Abs. 2 Nr. 1, 5. Alt. StPO, 74 Abs. 1 und 2 StGB",
+            ["§ 407 Abs. 2 Nr. 1 Alt. 5 StPO", "§ 74 Abs. 1 StGB", "§ 74 Abs. 2 StGB"],
+        ),
+        (
+            "§§ 1915, 1836 Abs. 1 S. 3, 1. Alt., S. 4 BGB",
+            [
+                "§ 1915 BGB",
+                "§ 1836 Abs. 1 Satz 3 Alt. 1 BGB",
+                "§ 1836 Abs. 1 Satz 4 BGB",
+            ],
+        ),
+        (
+            "§§ 10 Abs. 1, 4 Abs. 1 Satz 2 Nr. 2, 2. Alt., Nr. 5 LHundG",
+            [
+                "§ 10 Abs. 1 LHundG",
+                "§ 4 Abs. 1 Satz 2 Nr. 2 Alt. 2 LHundG",
+                "§ 4 Abs. 1 Satz 2 Nr. 5 LHundG",
+            ],
+        ),
+        (
+            "§§ 80 Abs. 3 Satz 3, 79 Abs. 3 Satz 1 OWiG, 344 Abs. 2 Satz 1, 1. Alt. StPO",
+            [
+                "§ 80 Abs. 3 Satz 3 OWiG",
+                "§ 79 Abs. 3 Satz 1 OWiG",
+                "§ 344 Abs. 2 Satz 1 Alt. 1 StPO",
+            ],
+        ),
+        (
+            "§§ 812 Abs.1 S.1, 1.Alt., 818 Abs.2 und 4, 819 Abs. 1 BGB",
+            [
+                "§ 812 Abs. 1 Satz 1 Alt. 1 BGB",
+                "§ 818 Abs. 2 BGB",
+                "§ 818 Abs. 4 BGB",
+                "§ 819 Abs. 1 BGB",
+            ],
+        ),
+        (
+            "§§ 812 Abs. 1S. 1, 2. Alt, 818 Abs. 2 BGB",
+            ["§ 812 Abs. 1 Satz 1 Alt. 2 BGB", "§ 818 Abs. 2 BGB"],
+        ),
+        (
+            "§§ 92 Abs. 1, S. 1, 2. Alt., 708 Nr. 11, 711 Satz 1 ZPO",
+            ["§ 92 Abs. 1 Satz 1 Alt. 2 ZPO", "§ 708 Nr. 11 ZPO", "§ 711 Satz 1 ZPO"],
+        ),
+        (
+            "§§ 812 Abs. 1 Satz 1, 2. Alt.; 818 Abs. 2 BGB",
+            ["§ 812 Abs. 1 Satz 1 Alt. 2 BGB", "§ 818 Abs. 2 BGB"],
+        ),
+        (
+            "§§ 23 Abs. 2, 1. Halbsatz, 68 Abs. 1, 1. Alt. KostO",
+            ["§ 23 Abs. 2 Halbsatz 1 KostO", "§ 68 Abs. 1 Alt. 1 KostO"],
+        ),
+        (
+            "§§ 9 Abs. 1 Satz 1, Satz 2, 2. Alt. sowie Satz 4 StVO",
+            [
+                "§ 9 Abs. 1 Satz 1 StVO",
+                "§ 9 Abs. 1 Satz 2 Alt. 2 StVO",
+                "§ 9 Abs. 1 Satz 4 StVO",
+            ],
+        ),
+        (
+            "§§ 42 Abs. 1, 1. Alt., VwGO",
+            ["§ 42 Abs. 1 Alt. 1 VwGO"],
+        ),
+        (
+            "§§ 520 Abs. 1 und 3, 1. Alt., 521 ZPO",
+            ["§ 520 Abs. 1 ZPO", "§ 520 Abs. 3 Alt. 1 ZPO", "§ 521 ZPO"],
+        ),
+        (
+            "§§ 267 Abs. 1 1. Alt., 3. Alt. StGB",
+            ["§ 267 Abs. 1 Alt. 1 StGB", "§ 267 Abs. 1 Alt. 3 StGB"],
+        ),
+        (
+            "§ 267 Abs. 1, 1. und 3. Alternative StGB",
+            ["§ 267 Abs. 1 Alt. 1 StGB", "§ 267 Abs. 1 Alt. 3 StGB"],
+        ),
+        (
+            "§ 295 S. 1. Alt. 1 BGB",
+            ["§ 295 Satz 1 Alt. 1 BGB"],
+        ),
+        (
+            "§ 56 f Abs. 1 S. 2 2. Alt. StGB",
+            ["§ 56 Abs. 1 Satz 2 StGB", "§ 57 Abs. 1 Satz 2 StGB"],
+        ),
+        (
+            "§§ 123 Abs. 1, 1. Alt., 142 Abs. 1 BGB. und 91 Abs. 1 ZPO",
+            ["§ 123 Abs. 1 Alt. 1 BGB", "§ 142 Abs. 1 BGB", "§ 91 Abs. 1 ZPO"],
+        ),
+        (
+            "§§ 119 Abs. 1, 1 BGB oder 123 Abs. 1 BGB",
+            ["§ 119 Abs. 1 BGB", "§ 1 BGB", "§ 123 Abs. 1 BGB"],
+        ),
+    ],
+)
+def test_normalise_alternative_scope(raw, expected):
+    assert normalise(raw) == expected
+    for target in expected:
+        assert normalise(target) == [target]
+        assert str(parse_reference(target)) == target
+
+
+def test_normalise_alternative_before_ff():
+    raw = "§§ 812 Abs. 1 S.1, 1. Alt, 818 ff. BGB"
+    first = "§ 812 Abs. 1 Satz 1 Alt. 1 BGB"
+    assert normalise(raw) == [first, "§ 818 ff. BGB"]
+    assert normalise(raw, ff_expansion=2) == [first, "§ 818 BGB", "§ 819 BGB"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "§§ 10 Abs. 1, 1. Alt., ggf. 15 WHG",
+        "§§ 154 Abs. 3, 155 Abs. 1 Abs. 1, 2. Alt. VwGO",
+        "§§ 27 Abs. 1 Satz 1 und 33 Abs. 1 Satz, 1. Alt. SGB V",
+        "§§ 812 Abs.1 S.1, 2.Alt. 818 Abs.4, 819 Abs.1, 166 Abs.1, 279 BGB",
+    ],
+)
+def test_normalise_does_not_infer_an_alternative_from_incomplete_groups(raw):
+    targets = normalise(raw)
+    assert targets
+    for target in targets:
+        for para in parse_reference(target).paragraphs:
+            assert all(sr.level != "Alt" for sr in para.sub_refs)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "§ 3106 Satz 2 Nr. 1 2. Alt. VV RVG",
+        "§§ 61 SGB X, 812 Abs. 1 Satz 1 1. Alt., 818 Abs. 2 BGB",
+        "§§ 8 Abs. 6 Satz 1 1. Alt. LBO 2008, 2 Abs. 11 LBO",
+        "§ 119 Abs. 1 1. Alt., § 123 BGB",
+    ],
+)
+def test_normalise_ordinal_requires_a_complete_law_boundary(raw):
+    assert normalise(raw) == normalise(
+        raw.replace("1. Alt.", "").replace("2. Alt.", "")
+    )
+
+
 def test_normalise_satz_shorthand():
     assert normalise("§ 1 S. 2 BGB") == ["§ 1 Satz 2 BGB"]
 
@@ -276,6 +719,23 @@ def test_parse_multi_paragraph():
     assert ref.paragraphs[1].paragraph == "313"
     assert ref.paragraphs[0].sub_refs == []
     assert ref.paragraphs[1].sub_refs == []
+
+
+def test_parse_shared_law_with_qualified_second_section():
+    ref = parse_reference("§§ 433, 434 Abs. 1 BGB")
+    assert ref.law == "BGB"
+    assert not ref.is_art
+    assert [str(para) for para in ref.paragraphs] == ["433", "434 Abs. 1"]
+    assert ref.paragraphs[1].sub_refs[0].range_end is None
+
+
+def test_parse_and_normalise_grouped_comma_have_distinct_scopes():
+    raw = "§§ 519, 520 Abs. 1, 3 ZPO"
+    assert [str(p) for p in parse_reference(raw).paragraphs] == [
+        "519",
+        "520 Abs. 1 Abs. 3",
+    ]
+    assert normalise(raw) == ["§ 519 ZPO", "§ 520 Abs. 1 ZPO", "§ 3 ZPO"]
 
 
 # query - section level
@@ -617,6 +1077,274 @@ def test_query_multi_target_expands(lib):
     assert r[0].resolved_depth == "nummer"
     assert r[1].resolved_depth == "nummer"
     assert r[2].resolved_depth == "absatz"
+
+
+def test_query_grouped_absatz_resolves_both_targets(lib):
+    results = lib.query("§§ 519, 520 Abs. 1 und 3 ZPO")
+    assert [str(r.resolved_para) for r in results] == [
+        "519",
+        "520 Abs. 1",
+        "520 Abs. 3",
+    ]
+    assert [r.resolved_depth for r in results] == ["section", "absatz", "absatz"]
+    assert results[1].full_text().startswith("Der Berufungskläger muss")
+    assert results[2].full_text().startswith("Die Berufungsbegründung ist")
+
+
+def test_query_alternatives_preserve_parent_and_following_section(lib):
+    raw = "§§ 119 Abs. 1, 1. Alt. oder 2. Alt., 123 Abs. 1 BGB"
+    first, second, last = lib.query(raw)
+    parent = lib.query_canonical("§ 119 Abs. 1 BGB")[0]
+    for label, hit in enumerate((first, second), 1):
+        assert str(hit.reference) == f"§ 119 Abs. 1 Alt. {label} BGB"
+        assert hit.resolved_depth == "absatz"
+        assert hit.full_text() == parent.full_text()
+        assert hit.normkette() == parent.normkette()
+    assert [last] == lib.query_canonical("§ 123 Abs. 1 BGB")
+
+
+@pytest.mark.parametrize("connection", ["iVm", "i.V.m.", "i. V. m."])
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("extra", ["§ 142 BGB", "§ 1 BGB", "§ 1 ZPO"])
+def test_query_connected_ordinal_targets(lib, connection, first, extra):
+    group = "§§ 119 Abs. 1, 1. Alt. BGB oder 123 Abs. 1 BGB"
+    expected = ["§ 119 Abs. 1 Alt. 1 BGB", "§ 123 Abs. 1 BGB"]
+    if first:
+        raw = f"{extra} {connection} {group}"
+        expected.insert(0, extra)
+    else:
+        raw = f"{group} {connection} {extra}"
+        expected.append(extra)
+    assert normalise(raw) == expected
+    hits = lib.query(raw)
+    assert [str(hit.reference) for hit in hits] == expected
+    assert all(not hit.resolution_note for hit in hits)
+    assert hits == [hit for item in expected for hit in lib.query_canonical(item)]
+    assert all(normalise(item) == [item] for item in expected)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "§ 142 iVm §§ 119 Abs. 1, 1. Alt. BGB oder 123 Abs. 1 BGB",
+            ["§ 142 BGB", "§ 119 Abs. 1 Alt. 1 BGB", "§ 123 Abs. 1 BGB"],
+        ),
+        (
+            "§§ 119 Abs. 1, 1. Alt. oder 123 Abs. 1 iVm § 142 BGB",
+            ["§ 119 Abs. 1 Alt. 1 BGB", "§ 123 Abs. 1 BGB", "§ 142 BGB"],
+        ),
+        (
+            "§§ 119 Abs. 1, 1. Alt. BGB oder 123 Abs. 1 iVm § 142 ZPO",
+            ["§ 119 Abs. 1 Alt. 1 BGB", "§ 123 Abs. 1 ZPO", "§ 142 ZPO"],
+        ),
+        (
+            "§§ 119 Abs. 1, 1. Alternative BGB oder 123 Abs. 1 Alt. 2 BGB",
+            ["§ 119 Abs. 1 Alt. 1 BGB", "§ 123 Abs. 1 Alt. 2 BGB"],
+        ),
+        (
+            "§§ 119 Abs. 1 Alt. 2 BGB oder 123 Abs. 1, 1. Alt. BGB",
+            ["§ 119 Abs. 1 Alt. 2 BGB", "§ 123 Abs. 1 Alt. 1 BGB"],
+        ),
+        (
+            "§§ 119 Abs. 1, 1. Alt. BGB oder 123 Abs. 1 Satz 1. Alt. 2 BGB",
+            ["§ 119 Abs. 1 Alt. 1 BGB", "§ 123 Abs. 1 Satz 1 Alt. 2 BGB"],
+        ),
+        (
+            "§§ 119 Abs. 1, 1. Alt. BGB oder 1 BGB iVm § 142 BGB",
+            ["§ 119 Abs. 1 Alt. 1 BGB", "§ 1 BGB", "§ 142 BGB"],
+        ),
+        (
+            "§§ 812 Abs. 1S. 1, 2. Alt, 818 Abs. 2 BGB iVm § 142 BGB",
+            ["§ 812 Abs. 1 Satz 1 Alt. 2 BGB", "§ 818 Abs. 2 BGB", "§ 142 BGB"],
+        ),
+        (
+            "§§ 119 Abs. 1, 1. Alt. BGB und 308 Nr.1a BGB",
+            ["§ 119 Abs. 1 Alt. 1 BGB", "§ 308 Nr. 1a BGB"],
+        ),
+        (
+            "§§ 308 Nr.1a BGB oder 119 Abs. 1, 1. Alt. BGB",
+            ["§ 308 Nr. 1a BGB", "§ 119 Abs. 1 Alt. 1 BGB"],
+        ),
+    ],
+)
+def test_query_grouped_law_and_qualifier_boundaries(lib, raw, expected):
+    assert normalise(raw) == expected
+    assert lib.query(raw) == [
+        hit for item in expected for hit in lib.query_canonical(item)
+    ]
+
+
+def test_query_ordinal_on_compact_label_preserves_printed_parent(lib):
+    raw = "§§ 308 Nr.1a, 1. Alt. BGB oder 123 Abs. 1 BGB"
+    first, last = lib.query(raw)
+    assert str(first.resolved_para) == "308 Nr. 1a Alt. 1"
+    assert not first.resolution_note
+    assert first.full_text() == lib.query("§ 308 Nr.1a BGB")[0].full_text()
+    assert str(last.reference) == "§ 123 Abs. 1 BGB"
+    explicit = lib.query_canonical("§ 308 Nr. 1 Buchst. a Alt. 1 BGB")[0]
+    assert "Buchst. a not found" in explicit.resolution_note
+    child = lib.query_canonical("§ 309 Nr. 2a Alt. 1 BGB")[0]
+    assert child.resolved_depth == "buchstabe"
+    assert child.full_text() == lib.query("§ 309 Nr. 2 Buchst. a BGB")[0].full_text()
+
+
+def test_query_alternative_does_not_change_raw_parsing_or_partial_matches(lib):
+    raw = "§ 119 Abs. 1 1. Alt. BGB"
+    assert str(parse_reference(raw)) == "§ 119 Abs. 1 BGB"
+    assert lib.normalise(raw) == ["§ 119 Abs. 1 Alt. 1 BGB"]
+    assert lib.query("§ 119 I 1.Alt BGB") == []
+    assert lib.query("§ 14 Abs.3 Satz 1 i.V.m. Satz 2, 1.Alternative UStG") == []
+    assert lib.query("§ 308 Nr.1a, 1. Alt. BGB") == lib.query("§ 308 Nr.1a BGB")
+
+
+def test_query_grouped_compact_nummer_matches_printed_label(lib):
+    first, second = lib.query("§§ 308 Nr.1a BGB und 91 ZPO")
+    assert str(first.resolved_para) == "308 Nr. 1a"
+    assert first.resolved_depth == "nummer"
+    assert first.resolution_note == ""
+    assert first.full_text().startswith("(Zahlungsfrist)")
+    assert first.normkette().endswith(first.full_text())
+    assert lib.query_canonical("§ 308 Nr. 1a BGB") == [first]
+    assert str(second.reference) == "§ 91 ZPO"
+
+
+def test_query_compact_nummer_keeps_buchstabe_and_explicit_fallback(lib):
+    result = lib.query("§ 309 Nr.2a BGB")[0]
+    assert result.resolved_depth == "buchstabe"
+    assert result.resolution_note == ""
+    explicit = lib.query("§ 308 Nr. 1 Buchst. a BGB")[0]
+    assert explicit.resolved_depth == "nummer"
+    assert "Buchst. a not found" in explicit.resolution_note
+    assert explicit.full_text().startswith("(Annahme- und Leistungsfrist)")
+
+
+def test_query_compact_nummer_prefers_existing_child_over_printed_label(lib):
+    child = lib.query("§ 22 Nr.1a EStG")[0]
+    assert child.resolved_depth == "buchstabe"
+    assert child.full_text().startswith("Bezüge, die von einer Körperschaft")
+    assert child.resolution_note == ""
+
+
+def test_query_printed_nummer_does_not_hide_unresolved_satz(lib):
+    result = lib.query("§ 10 Abs. 3 Satz 2 Nr.1a BAföG")[0]
+    assert result.full_text().startswith(
+        "der Auszubildende ohne Hochschulzugangsberechtigung"
+    )
+    assert result.resolved_depth == "nummer"
+    assert result.resolution_note == (
+        "Satz 2 not found in § 10 Abs. 3 - resolved to Nr. 1a"
+    )
+
+
+def test_query_repeated_nummer_preserves_printed_suffix(lib):
+    results = lib.query_canonical("§ 25 Abs. 2 Satz 1 Nr. 2 und 5a AMG")
+    assert [r.resolved_para.sub_refs[-1].number for r in results] == ["2", "5a"]
+    assert results[1].full_text().startswith("bei einem Arzneimittel, das")
+    assert not results[1].resolution_note
+
+
+def test_query_compact_nummern_require_exact_labels(lib):
+    first, second = lib.query("§§ 308 Nr.1a und Nr.1b BGB")
+    assert first.full_text().startswith("(Zahlungsfrist)")
+    assert second.full_text().startswith("(Überprüfungs- und Abnahmefrist)")
+    assert str(second.reference) == "§ 308 Nr. 1b BGB"
+    assert first.resolution_note == second.resolution_note == ""
+    missing = lib.query("§ 308 Nr.1z BGB")[0]
+    assert "Buchst. z not found" in missing.resolution_note
+    assert lib.get_law("BGB").get_nummer("308", None, "1z") is None
+
+
+def test_query_compact_nummer_stays_in_its_satz():
+    content = {
+        "absatz": "(1) Lead",
+        "nummer": [{"text": "1. First"}, {"text": "1a. Second"}],
+        "listenende": [
+            {"level": "absatz", "start": 0, "end": 1, "text": "Bridge. Intro:"}
+        ],
+    }
+    law = LawData(
+        {
+            "jurabk": "TestSatz",
+            "sections": [{"paragraf": "§ 1", "content": [content]}],
+        }
+    )
+    library = LawLibrary.__new__(LawLibrary)
+    library._laws = {"TESTSATZ": law}
+    first = library.query("§ 1 Abs. 1 Satz 1 Nr. 1a TestSatz")[0]
+    assert first.full_text() == "First"
+    assert "Buchst. a not found" in first.resolution_note
+    second = library.query("§ 1 Abs. 1 Satz 3 Nr. 1a TestSatz")[0]
+    assert second.full_text() == "Second"
+    assert second.resolution_note == ""
+    assert second.normkette().endswith("Intro → Second")
+
+
+def test_query_positional_fallback_keeps_unmatched_lettered_prefix(lib):
+    result = lib.query("§ 54 Abs. 1 Nr. 7 AufenthG")[0]
+    assert result.full_text().startswith("2a. die Sicherheit")
+    assert " → 2a. die Sicherheit" in result.normkette()
+
+
+@pytest.mark.parametrize("label", ["I", "a"])
+def test_query_unsupported_nummer_does_not_silently_return_absatz(lib, label):
+    result = lib.query(f"§ 1 Abs. 1 Nr. {label} ZRBG")[0]
+    assert result.resolved_depth == "absatz"
+    assert "not found" in result.resolution_note
+
+
+def test_query_printed_nummer_keeps_parent_and_child_closing_clause():
+    child = {
+        "text": "a) Detail",
+        "listenende": [
+            {"level": "buchstabe", "start": 0, "end": None, "text": "Closing"}
+        ],
+        "unterbuchstaben": [{"text": "aa) First"}],
+    }
+    content = {
+        "absatz": "(1) Lead",
+        "nummer": [
+            {"text": "1. Other"},
+            {"text": "1a. Parent", "buchstaben": [child]},
+        ],
+    }
+    law = LawData(
+        {
+            "jurabk": "TestG",
+            "sections": [{"paragraf": "§ 1", "content": [content]}],
+        }
+    )
+    library = LawLibrary.__new__(LawLibrary)
+    library._laws = {"TESTG": law}
+    ref = parse_reference("§ 1 Abs. 1 Nr.1a Buchst. a TestG")
+    result = library.query_parsed(ref)[0]
+    assert result.resolved_depth == "buchstabe"
+    assert result.full_text() == "Detail Closing"
+    assert result.normkette() == "Lead → Parent → Detail"
+
+
+def test_query_documented_range_and_deep_examples(lib):
+    results = lib.query("§§ 12-14 BGB")
+    assert [r.resolved_para.paragraph for r in results] == ["12", "13", "14"]
+    assert all(r.section and not r.resolution_note for r in results)
+    sentence = lib.query("§ 433 Abs. 1 Satz 2 BGB")[0]
+    assert sentence.resolved_depth == "satz"
+    assert sentence.full_text().startswith("Der Verkäufer hat dem Käufer")
+    letter = lib.query("§ 81 Abs. 1 Nr. 1 Buchst. a BGB")[0]
+    assert letter.resolved_depth == "buchstabe"
+    assert letter.full_text() == "den Zweck der Stiftung,"
+
+
+def test_query_documented_partial_and_missing_results(lib):
+    partial = lib.query("§ 2 Abs. 1 Nr. 1 Buchst. c UrhG")[0]
+    assert partial.resolved_depth == "nummer"
+    assert partial.resolution_note == (
+        "Buchst. c not found in § 2 Abs. 1 Nr. 1 - resolved to Nr. 1"
+    )
+    missing = lib.query("§ 99999 BGB")[0]
+    assert missing.resolved_depth == "section"
+    assert missing.section is None
+    assert missing.resolution_note == "§ 99999 not found in BGB"
 
 
 # normalise - Art. / Artikel refs
@@ -1021,6 +1749,63 @@ def test_art_45a_gg_is_article_number():
     assert r.paragraphs[0].paragraph == "45a"
     assert r.paragraphs[0].sub_refs == []
     assert r.law == "GG"
+
+
+@pytest.mark.parametrize("marker", ["f.", "ff."])
+def test_normkette_expanded_parent(lib, marker):
+    raw = f"§ 1 {marker} Abs. 6 Nr. 7a und b BauGB"
+    first = lib.query(raw, ff_expansion=2)[0]
+    alone = lib.query("§ 1 Abs. 6 Nr. 7 Buchst. a BauGB")[0]
+    assert str(first.resolved_para) == str(alone.resolved_para)
+    assert not first.resolution_note
+    assert first.full_text() == alone.full_text()
+    assert "die Belange des Umweltschutzes" in alone.normkette()
+    assert first.normkette() == alone.normkette()
+    assert replace(alone, resolved_para=None).normkette() == alone.normkette()
+
+
+def test_normkette_repeated_label_does_not_override_first_parent(lib):
+    raw = "§ 28 Abs. 2 Nr. 2 Buchst. a, Nr. 2 und 2a AMG"
+    first, middle, last = lib.query_canonical(raw)
+    alone = lib.query("§ 28 Abs. 2 Nr. 2 Buchst. a AMG")[0]
+    assert first.normkette() == alone.normkette()
+    assert "die Packungsbeilage" in first.normkette()
+    assert "die Packungsbeilage" in middle.normkette()
+    assert "die Fachinformation" in last.normkette()
+
+
+def test_normkette_label_only_parent_has_no_empty_step(lib):
+    first, last = lib.query("§ 10 Abs. 1 Nr. 2 a und Nr. 3 b EStG")
+    alone = lib.query("§ 10 Abs. 1 Nr. 2 Buchst. a EStG")[0]
+    assert first.normkette() == alone.normkette()
+    assert "Beiträge zu →" not in first.normkette()
+    assert "Beiträge zu →" in last.normkette()
+    assert all(first.normkette().split(" → "))
+
+
+def test_normkette_restarted_parents_follow_the_resolved_sentence():
+    items = [
+        {"text": "1. First", "buchstaben": [{"text": "a) Detail A"}]},
+        {"text": "1. Last", "buchstaben": [{"text": "a) Detail B"}]},
+    ]
+    block = {
+        "absatz": "(1) Lead",
+        "nummer": items,
+        "listenende": [
+            {"level": "absatz", "start": 0, "end": 1, "text": "Bridge. Intro:"}
+        ],
+    }
+    library = LawLibrary.__new__(LawLibrary)
+    library._laws = {
+        "TESTG": LawData(
+            {"jurabk": "TestG", "sections": [{"paragraf": "§ 1", "content": [block]}]}
+        )
+    }
+    raw = "§ 1 Abs. 1 Satz 1 Nr. 1 Buchst. a, Satz 3 Nr. 1 Buchst. a TestG"
+    first, last = library.query_parsed(parse_reference(raw))
+    assert first.normkette() == "Lead → First → Detail A"
+    assert last.normkette() == "Lead → Intro → Last → Detail B"
+    assert not first.resolution_note and not last.resolution_note
 
 
 # normkette() positional bug regression - _match_nummer must be used, not nummern[nr_ref - 1]

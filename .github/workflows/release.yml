@@ -64,7 +64,7 @@ jobs:
           PY
 
       - name: Run tests
-        run: pytest test_bundesrecht.py -q --jsonl gesetze.jsonl
+        run: python -m pytest tests/ -q --jsonl gesetze.jsonl
 
       - name: Rewrite README for PyPI
         env:

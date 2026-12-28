@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterator, Optional, Union
 
@@ -126,18 +126,15 @@ class LawData:
         return None
 
     @staticmethod
-    def _match_nummer(nummern: list, nummer: int) -> Optional[dict]:
-        """Match a Nummer item by its text prefix (e.g. "2." or "1a.") rather than
-        positional index. Falls back to positional if no prefix match is found.
-        Handles non-sequential lists like 1, 1a, 2, 3 correctly.
-        """
+    def _match_nummer(nummern: list, nummer: int | str) -> Optional[dict]:
+        """Match the printed label. Only integers can fall back to a position."""
         target = str(nummer)
         for nr in nummern:
             text = nr.get("text", "") if isinstance(nr, dict) else str(nr)
             m = re.match(r"^(\d+[a-z]?)\.", text.lstrip())
             if m and m.group(1) == target:
                 return nr
-        if 1 <= nummer <= len(nummern):
+        if isinstance(nummer, int) and 1 <= nummer <= len(nummern):
             return nummern[nummer - 1]
         return None
 
@@ -145,7 +142,7 @@ class LawData:
         self,
         paragraph: str,
         absatz: Optional[Union[int, str]],
-        nummer: int,
+        nummer: int | str,
         nr_range: Optional[tuple] = None,
     ) -> Optional[dict]:
         """Get a specific Nummer item from an Absatz.
@@ -153,7 +150,8 @@ class LawData:
         Args:
             paragraph: Paragraph number string.
             absatz: Absatz identifier, or None to use the first content item.
-            nummer: 1-based Nummer label to match (matched by text prefix, e.g. "2.").
+            nummer: Printed label without the period. Integers also allow a
+                1-based positional fallback. Strings such as "1a" must match exactly.
             nr_range: Optional (start, end) index tuple restricting the search to a
                 slice of the nummer list. Used when a Satz qualifier narrows the
                 applicable DL group. start is inclusive, end is exclusive (None = to end).
@@ -185,7 +183,7 @@ class LawData:
         self,
         paragraph: str,
         absatz: Optional[Union[int, str]],
-        nummer: int,
+        nummer: int | str,
         buchstabe: str,
         nr_dict: Optional[dict] = None,
     ) -> Optional[str]:
@@ -194,7 +192,7 @@ class LawData:
         Args:
             paragraph: Paragraph number string.
             absatz: Absatz identifier.
-            nummer: 1-based Nummer index.
+            nummer: Nummer label or 1-based index, as in get_nummer.
             buchstabe: Letter label, e.g. 'a', 'b', 'c'.
             nr_dict: Optional pre-resolved Nummer dict. When given (e.g. from a
                 Satz-constrained get_nummer call), the Nummer re-lookup is skipped.
@@ -222,7 +220,7 @@ class LawData:
         self,
         paragraph: str,
         absatz: Optional[Union[int, str]],
-        nummer: int,
+        nummer: int | str,
         buchstabe: str,
         unterbuchstabe: str,
         nr_dict: Optional[dict] = None,
@@ -232,7 +230,7 @@ class LawData:
         Args:
             paragraph: Paragraph number string.
             absatz: Absatz identifier.
-            nummer: 1-based Nummer index.
+            nummer: Nummer label or 1-based index, as in get_nummer.
             buchstabe: Letter label, e.g. 'a', 'b'.
             unterbuchstabe: Double-letter label, e.g. 'aa', 'bb'.
             nr_dict: Optional pre-resolved Nummer dict. When applied (e.g. from a
@@ -524,6 +522,16 @@ def _preprocess_satz_context(absatz_data: dict) -> list[dict]:
     return contexts
 
 
+def _nummer_label(number: str) -> int | str | None:
+    """Keep printed suffixes intact and allow positional lookup only for integers."""
+    if re.fullmatch(r"\d+[a-z]", number):
+        return number
+    try:
+        return int(number)
+    except ValueError:
+        return None
+
+
 def _collect_buchstabe_listenende(
     absatz_data: dict, reference: "LawReference"
 ) -> list[str]:
@@ -544,10 +552,7 @@ def _collect_buchstabe_listenende(
     nr_ref = buchst_ref = satz_ref = None
     for sr in reference.paragraphs[0].sub_refs:
         if sr.level == "Nr" and nr_ref is None:
-            try:
-                nr_ref = int(sr.number)
-            except ValueError:
-                pass
+            nr_ref = _nummer_label(sr.number)
         elif sr.level == "Buchst" and buchst_ref is None:
             buchst_ref = sr.number.lower().rstrip(".")
         elif sr.level == "Satz" and satz_ref is None:
@@ -587,8 +592,6 @@ def _strip_leaf_prefix(text: str, depth: str) -> str:
         return text
     if depth == "absatz":
         text = re.sub(r"^\(\d+\w*\)\s*", "", text)
-    elif depth == "nummer":
-        text = re.sub(r"^\d+\.\s*", "", text)
     elif depth == "buchstabe":
         text = re.sub(r"^[a-z]\)\s*", "", text, flags=re.IGNORECASE)
     return text.strip()
@@ -685,6 +688,18 @@ class QueryResult:
     resolution_note: str = ""
     resolved_para: Optional["ParagraphRef"] = field(default=None)
 
+    def _nummer_lead(self, text: str) -> str:
+        """Keep a lettered prefix visible if a positional fallback hit another label."""
+        match = re.match(r"^(\d+[a-z]?)\.\s*", text)
+        if not match:
+            return text.strip()
+        refs = self.resolved_para.sub_refs if self.resolved_para else []
+        if match[1].isdigit() or any(
+            sr.level == "Nr" and sr.number == match[1] for sr in refs
+        ):
+            return text[match.end() :].strip()
+        return text.strip()
+
     def full_text(self) -> str:
         """Return the most specific text found for the reference.
 
@@ -709,7 +724,7 @@ class QueryResult:
                 nr_text = self.nummer_text.get("text", "")
                 parts = []
                 if nr_text:
-                    parts.append(_strip_leaf_prefix(nr_text, "nummer"))
+                    parts.append(self._nummer_lead(nr_text))
                 for buch in self.nummer_text.get("buchstaben", []):
                     buch_text = (
                         buch.get("text", "") if isinstance(buch, dict) else str(buch)
@@ -750,9 +765,12 @@ class QueryResult:
         return ""
 
     def normkette(self) -> str:
-        """Return the normative chain leading to the resolved leaf.
+        """Return the normative chain for this result, not its sibling targets.
 
-        Only meaningful at nummer/buchstabe depth. Each level separated by ' → '.
+        Returns:
+            The available lead text and resolved item joined by ' → ', or
+            full_text() when there is no list context. A partial match can
+            include a resolution note.
         """
         parts = []
 
@@ -771,24 +789,20 @@ class QueryResult:
             if isinstance(self.nummer_text, dict):
                 nr_text = self.nummer_text.get("text", "")
                 if nr_text:
-                    parts.append(
-                        _strip_leaf_prefix(nr_text, "nummer")
-                    )  # buchstaben rendered by caller
+                    parts.append(self._nummer_lead(nr_text))
 
             elif isinstance(self.nummer_text, str):
                 if self.absatz_data:
                     nr_ref = None
                     satz_ref_num = None
-                    for sr in (
-                        self.reference.paragraphs[0].sub_refs
-                        if self.reference.paragraphs
-                        else []
-                    ):
+                    # The original reference can contain several expanded targets.
+                    para = self.resolved_para
+                    if para is None and self.reference.paragraphs:
+                        para = self.reference.paragraphs[0]
+                    sub_refs = para.sub_refs if para is not None else ()
+                    for sr in sub_refs:
                         if sr.level == "Nr":
-                            try:
-                                nr_ref = int(sr.number)
-                            except ValueError:
-                                pass
+                            nr_ref = _nummer_label(sr.number)
                         elif sr.level == "Satz":
                             try:
                                 satz_ref_num = int(sr.number)
@@ -811,9 +825,9 @@ class QueryResult:
                                     break
                         nr_dict = LawData._match_nummer(nummern, nr_ref)
                         if nr_dict is not None and isinstance(nr_dict, dict):
-                            nr_lead = nr_dict.get("text", "")
+                            nr_lead = self._nummer_lead(nr_dict.get("text", ""))
                             if nr_lead:
-                                parts.append(_strip_leaf_prefix(nr_lead, "nummer"))
+                                parts.append(nr_lead)
                 parts.append(_strip_leaf_prefix(self.nummer_text, "buchstabe"))
 
         # append unterbuchstabe if resolved
@@ -914,8 +928,49 @@ class LawLibrary:
         for para_ref in ref.paragraphs:
             for expanded in _expand_multi_target(para_ref):
                 result = self._resolve_paragraph(ref, law_data, expanded)
+                if result.resolution_note and result.resolved_depth != "buchstabe":
+                    alternative = self._printed_nummer(ref, expanded)
+                    if alternative is not None:
+                        candidate = self._resolve_paragraph(
+                            alternative, law_data, alternative.paragraphs[0]
+                        )
+                        if candidate.resolved_depth == "nummer":
+                            result = candidate
                 results.append(result)
         return results
+
+    @staticmethod
+    def _printed_nummer(ref: LawReference, para: ParagraphRef) -> LawReference | None:
+        """Try Nr. 1a as a printed label only if the child reading failed.
+
+        Restrict the retry to a single target with a fused value in the input.
+        An explicit Buchstabe or a letter from another target cannot be merged.
+        """
+        if ref.paragraphs != [para]:
+            return None
+        # A trailing alternative qualifies the matched item, not the label.
+        end = len(para.sub_refs)
+        if end and para.sub_refs[-1].level == "Alt":
+            end -= 1
+        if end < 2:
+            return None
+        nr, child = para.sub_refs[end - 2 : end]
+        if (
+            nr.level != "Nr"
+            or child.level != "Buchst"
+            or nr.range_end
+            or child.range_end
+        ):
+            return None
+        label = nr.number + child.number
+        if not re.fullmatch(r"\d+[a-z]", label) or not re.search(
+            rf"\bNr\.\s*{label}\b", ref.raw
+        ):
+            return None
+        sub_refs = list(para.sub_refs)
+        sub_refs[end - 2 : end] = [replace(nr, number=label)]
+        merged = replace(para, sub_refs=sub_refs)
+        return replace(ref, paragraphs=[merged])
 
     def _resolve_paragraph(
         self,
@@ -948,10 +1003,9 @@ class LawLibrary:
                 except ValueError:
                     pass
             elif sr.level == "Nr" and nr_num is None:
-                try:
-                    nr_num = int(re.sub(r"[^0-9]", "", sr.number) or "0")
-                except ValueError:
-                    pass
+                # An unsupported label still requests a Nummer. Preserve the
+                # failed lookup rather than treating the parent as a full match.
+                nr_num = _nummer_label(sr.number) or 0
             elif sr.level == "Buchst":
                 letter = sr.number.lower().rstrip(".")
                 if buchst_num is None:
@@ -1001,6 +1055,7 @@ class LawLibrary:
                         f"resolved to {pref} {para_ref.paragraph}"
                     )
 
+            missing_satz = ""
             if absatz_data and satz_num is not None:
                 # Precompute once, used by both Satz resolution and Nr range constraint.
                 satz_contexts = _preprocess_satz_context(absatz_data)
@@ -1012,11 +1067,11 @@ class LawLibrary:
                         satz_found = True
                     else:
                         pref = "Art." if ref.is_art else "§"
-                        resolution_note = (
+                        missing_satz = (
                             f"Satz {satz_num} not found in "
-                            f"{pref} {para_ref.paragraph} Abs. {abs_num} - "
-                            f"resolved to Abs. {abs_num}"
+                            f"{pref} {para_ref.paragraph} Abs. {abs_num}"
                         )
+                        resolution_note = f"{missing_satz} - resolved to Abs. {abs_num}"
                 except (ValueError, TypeError):
                     satz_contexts = []
             else:
@@ -1060,6 +1115,10 @@ class LawLibrary:
                         )
                     if nummer_text is not None:
                         resolved_depth = "nummer"
+                        if missing_satz and isinstance(nr_num, str):
+                            resolution_note = (
+                                f"{missing_satz} - resolved to Nr. {nr_num}"
+                            )
                         if buchst_num is not None:
                             # Pass the already-resolved Nummer dict so get_buchstabe
                             # does not redo the lookup and accidentally pick from the
